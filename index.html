@@ -354,7 +354,7 @@ answerIndex=function(i){const s=activeQuiz();if(!s||s.feedback)return;const q=s.
 checkType=function(){if(!activeQuiz()||S.session.feedback||!draft.trim())return toast('先輸入答案。');answer(draft);};
 answer=function(chosen){
  const s=activeQuiz();if(!s||s.feedback)return;const q=s.qs[s.pos];if(LISTEN_MODES.has(q.mode)&&(!heard||playing))return;
- const correct=!!String(chosen).trim()&&(answerNorm(chosen)===answerNorm(q.answer)||(q.mode==='type'&&q.alternates?.some(x=>answerNorm(x)===answerNorm(chosen))));
+ const correct=gradeAnswer68(chosen,q);
  s.total++;S.stats.total++;touchDay();if(!q.retry){s.firstTotal++;if(correct)s.firstRight++;}let delta;
  if(correct){s.right++;S.stats.correct++;S.stats.streak++;S.stats.best=Math.max(S.stats.best,S.stats.streak);if(LISTEN_MODES.has(q.mode))S.stats.listen++;if(IMAGE_CHOICES.has(q.mode)||IMAGE_PROMPTS.has(q.mode))S.stats.visual++;delta=answerReward66(s,q);S.coins+=delta;}
  else {S.stats.streak=0;delta=s.challenge64||s.kind==='review'&&!s.cumulative6?0:-Math.min(S.coins,3);S.coins+=delta;if(!q.retry&&!s.challenge64){const repeat={...q,retry:true,opts:shuffle(q.opts)};if(q.tiles)repeat.tiles=shuffle(q.tiles);s.qs.splice(Math.min(s.pos+3,s.qs.length),0,repeat);s.retries++;}}
@@ -2337,6 +2337,297 @@ let musicDucked67=false;
 musicVolume=function(duck){musicDucked67=!!duck;const a=$('bgm');if(a)a.volume=musicDucked67?0:S.settings.musicVolume67/100;};
 function setStudyMusic67(value){const v=Number(value);if(!Number.isFinite(v))return;S.settings.musicVolume67=Math.max(0,Math.min(30,v));musicVolume(musicDucked67);save();const label=$('study-volume67');if(label)label.textContent=S.settings.musicVolume67+'%';}
 const settingsBefore67=renderSettings;renderSettings=function(){return settingsBefore67().replace('<b>背景音樂</b><small>播放語音時自動降低音量。</small>','<b>專注學習配樂</b><small>舒緩純音樂；播放土語時自動靜音。</small>').replace('<h3>音訊與動畫</h3>','<h3>音訊與動畫</h3><div class="settings-row"><div><b>背景音樂音量 · <span id="study-volume67">'+S.settings.musicVolume67+'%</span></b><small>和答題音效獨立調整。</small></div><input type="range" min="0" max="30" step="1" value="'+S.settings.musicVolume67+'" onchange="setStudyMusic67(this.value)" aria-label="背景音樂音量"></div>');};
+
+// V6.8 — meaning-preserving typed alternatives and a larger multimodal bank.
+// A separate grader is deliberately restricted to productive translation.
+// Dictation, cloze, choice and word tiles still require their exact target.
+function subjectPerson68(tokens){
+ const last=tokens.at(-1)||'';
+ if(/(?:mısınız|misiniz|musunuz|müsünüz|değilsiniz|yorsunuz|eceksiniz|acaksınız|[dt][ıiuü]n[ıiuü]z|s[ıiuü]n[ıiuü]z)$/u.test(last))return 'siz';
+ if(/(?:mıyım|miyim|muyum|müyüm|değilim|yorum|eceğim|acağım|ebilirim|abilirim|[dt][ıiuü]m|mışım|mişim|muşum|müşüm|[ıiuü]m)$/u.test(last))return 'ben';
+ if(/(?:mısın|misin|musun|müsün|değilsin|yorsun|eceksin|acaksın|[dt][ıiuü]n|[sş][ıiuü]n)$/u.test(last))return 'sen';
+ if(/(?:mıyız|miyiz|muyuz|müyüz|değiliz|yoruz|eceğiz|acağız|[dt][ıiuü]k|[ıiuü]z)$/u.test(last))return 'biz';
+ return '';
+}
+function typedVariants68(target,zh){
+ const canonical=answerNorm(target),out=new Set([canonical]),parts=canonical.split(' ');
+ const i=/^(evet|hayır|tamam)$/.test(parts[0])?1:0;
+ const person=subjectPerson68(parts),explicit=parts[i];
+ const chinese={ben:/我(?!的|家|們)/u,sen:/你(?!的|們)/u,biz:/我們/u,siz:/您|你們/u};
+ // Do not remove pronouns inside possessive phrases or a different clause.
+ // An optional subject must agree with the inflected predicate.
+ if(!/[.!?][^\s]*\s+\p{L}/u.test(String(target).trim())&&person){
+  if(explicit===person&&parts.length>i+1)out.add(parts.filter((_,j)=>j!==i).join(' '));
+  else if(!['ben','sen','biz','siz','o','onlar','benim','senin','bizim','sizin','onun','onların'].includes(explicit)&&chinese[person].test(String(zh||''))){
+   const copy=parts.slice();copy.splice(i,0,person);out.add(copy.join(' '));
+  }
+ }
+ // Polite requests naturally allow lütfen at either end; do not discard it.
+ for(const t of [...out]){
+  const a=t.split(' ');
+  if(a.length>1&&a[0]==='lütfen')out.add([...a.slice(1),'lütfen'].join(' '));
+  if(a.length>1&&a.at(-1)==='lütfen')out.add(['lütfen',...a.slice(0,-1)].join(' '));
+ }
+ const equivalent=[['teşekkürler','teşekkür ederim'],['çok teşekkürler','çok teşekkür ederim'],['hoşça kal','hoşça kalın']];
+ for(const set of equivalent)if(set.includes(canonical))set.forEach(v=>out.add(v));
+ return out;
+}
+function gradeAnswer68(chosen,q){
+ const n=answerNorm(chosen);if(!n)return false;
+ if(n===answerNorm(q.answer))return true;
+ if(q.mode!=='type'||q.dictation6||q.w?.dictation6||q.open6||q.w?.open6||q.reading?.kind==='cloze')return false;
+ const candidates=[q.answer,...(Array.isArray(q.alternates)?q.alternates:[])];
+ return candidates.some(a=>typedVariants68(a,q.w?.zh).has(n));
+}
+const feedbackBefore68=renderFeedback;
+renderFeedback=function(q,f){
+ let html=feedbackBefore68(q,f);
+ if(f.correct&&q.mode==='type'&&answerNorm(f.chosen)!==answerNorm(q.answer)&&gradeAnswer68(f.chosen,q))html=html.replace(/(<div class="feedback[^"]*">)/,'$1<p class="small" style="color:var(--green,#8bd7a4)">✓ 你的回答也是自然、正確的說法。</p>');
+ return html;
+};
+
+// Hand-drawn monochrome SVGs for common items and visual contrasts. Existing
+// illustrated atlases remain first choice. Colour vocabulary stays in colour.
+Object.assign(ICON65,{
+ 'reçel':'<rect x="24" y="29" width="52" height="52" rx="7"/><rect x="20" y="18" width="60" height="12" rx="3"/><path d="M30 43h40v25H30Z M43 53q7-10 14 0-6 14-7 12-7-5-7-12Z"/>',
+ 'halı':'<path d="M16 24h68v52H16Z M25 32h50v36H25Z M31 50l19-13 19 13-19 13Z M8 24h8m-8 12h8m-8 14h8m-8 14h8m-8 12h8m68-52h8m-8 12h8m-8 14h8m-8 14h8m-8 12h8"/>',
+ 'dolap':'<rect x="19" y="9" width="62" height="81" rx="3"/><path d="M50 9v81M28 49h10m24 0h10M25 90v5m50-5v5"/>',
+ 'gardırop':'<rect x="14" y="9" width="72" height="81" rx="4"/><path d="M50 9v81M24 21h16m-8 0v10l-11 9h22l-11-9M57 33h20M57 52h20M57 69h20"/>',
+ 'raf':'<path d="M12 26h76v6H12Z M12 57h76v6H12Z M18 32v25m64-25v25M18 63v23m64-23v23M24 20h10V7H24Zm18 0V11h10v9m8 28h16V37H60Z"/>',
+ 'duvar':'<rect x="10" y="18" width="80" height="66"/><path d="M10 40h80M10 62h80M35 18v22m30 0v22M35 62v22M65 18v22M35 40v22M65 62v22"/>',
+ 'asansör':'<rect x="13" y="4" width="64" height="92" rx="4"/><path d="M45 18v78M21 18h48M84 34l6-8 6 8m-12 28 6 8 6-8"/>',
+ 'merdiven':'<path d="M12 83h76V15H68v17H51v17H33v17H12Z"/>',
+ 'balkon':'<rect x="20" y="8" width="60" height="57"/><path d="M50 8v57M10 55h80v29H10Z M22 55v29m14-29v29m14-29v29m14-29v29m14-29v29"/>',
+ 'banyo':'<path d="M12 57h76v13q0 13-16 13H28Q12 83 12 70Z M22 57V29q0-13 12-13h9v9M30 31l-4 10m12-10-4 10m12-10-4 10M22 83v7m56-7v7"/>',
+ 'mutfak':'<rect x="9" y="45" width="82" height="43"/><path d="M9 60h82M48 60v28M20 70h15m25 0h15M16 45V15h32v30M56 45V15h28v30"/><circle cx="23" cy="49" r="3"/><circle cx="38" cy="49" r="3"/>',
+ 'salon':'<rect x="14" y="15" width="40" height="25"/><path d="M29 40v7m-10 0h30M17 61V50h12v13h42V50h12v31H17Z M24 81v7m52-7v7"/>',
+ 'bahçe':'<path d="M10 82h80M20 82V46m13 36V40m13 42V46m-34 8h42m-42 15h42M72 82V45"/><circle cx="72" cy="31" r="18"/><path d="M62 67h20"/>',
+ 'pirinç':'<path d="M14 38h72l-8 43H22Z M14 38q36-26 72 0M29 30l6 5m6-9 6 5m8-7 6 6m7 0 5 5"/>',
+ 'un':'<path d="M27 18h46l-7 14 13 48H21l13-48Z M34 32h32M33 59q17-15 34 0m-17-9v20m-9-12 9 5 9-5"/>',
+ 'tuz':'<path d="M30 30h40l8 54H22Z M30 30q0-18 20-18t20 18M40 20h2m8 0h2m8 0h2M33 62h34"/>',
+ 'şeker':'<path d="M15 49l22-13 22 13-22 14Z M15 49v27l22 13 22-13V49M37 63v26M47 23l20-12 20 12-20 12Z M67 35v26m20-38v26l-20 12"/>',
+ 'ketçap':'<path d="M43 8h14l3 13H40Z M34 21h32v66H34Z M34 40h32M34 67h32"/><circle cx="50" cy="53" r="8"/><path d="M46 44l4 3 4-3"/>',
+ 'mayonez':'<path d="M27 31h46l-5 47H32Z M25 20h50v11H25Z M32 46h36v21H32Z M50 49q-15 17 0 17t0-17Z"/>',
+ 'bardak':'<path d="M24 16h52L67 84H33Z M31 45h38"/>',
+ 'fincan':'<path d="M19 27h49v32q0 16-25 16T19 59Z M68 35h10q16 0 8 17-4 7-18 7M10 81h79"/>',
+ 'peçete':'<path d="M16 16h67v67H16Z M16 16l67 67M28 68l11 11m-11-23 23 23"/>' ,
+ 'ayna':'<ellipse cx="50" cy="45" rx="33" ry="37"/><ellipse cx="50" cy="45" rx="26" ry="29"/><path d="M50 82v12M35 32l16-13M33 43l27-24"/>',
+ 'havlu':'<path d="M16 15h68v67H16Z M24 15v67M76 15v67M16 70h68M16 76h68"/>',
+ 'yastık':'<path d="M15 26q35-9 70 0l-5 9q10 15 0 30l5 9q-35 9-70 0l5-9q-10-15 0-30Z"/>',
+ 'çarşaf':'<path d="M13 21h74v60H13Z M13 21l18 13h56M31 34v47M40 67h39"/>',
+ 'battaniye':'<path d="M17 14h66v72H17Z M17 25h66M17 75h66M28 25v50m15-50v50m14-50v50m15-50v50M17 45h66M17 61h66"/>',
+ 'sıcak':'<path d="M43 13v44a15 15 0 1 0 14 0V13a7 7 0 0 0-14 0Z M50 24v48M68 20h15M68 32h12M68 44h15"/><circle cx="50" cy="71" r="8" fill="#222"/>',
+ 'soğuk':'<path d="M42 13v44a15 15 0 1 0 14 0V13a7 7 0 0 0-14 0Z M49 55v17M72 16v28m-12-21 24 14m0-14L60 37"/><circle cx="49" cy="71" r="8" fill="#222"/>',
+ 'sis':'<path d="M15 38q-3-13 13-17 7-15 23-9 16-5 24 9 15 1 15 17M9 48h82M16 59h68M9 70h82M16 81h68"/>',
+ 'sağ':'<path d="M12 43h57V26l23 24-23 24V57H12Z" fill="#222"/>',
+ 'sol':'<path d="M88 43H31V26L8 50l23 24V57h57Z" fill="#222"/>',
+ 'düz':'<path d="M43 88V31H26L50 8l24 23H57v57Z" fill="#222"/>',
+ 'makas':'<circle cx="28" cy="69" r="13"/><circle cx="72" cy="69" r="13"/><path d="M38 60L77 12 51 49 23 12 62 60M50 49h1"/>',
+ 'tarak':'<path d="M13 24h74v12H13Z M19 36v39m9-39v31m9-31v39m9-39v31m9-31v39m9-39v31m9-31v39m9-39v31"/>',
+ 'musluk':'<path d="M15 52h21V35h28q21 0 21 21v8H69v-8q0-5-5-5H52v16H15Z M50 35V20M37 20h26M77 68l-6 12q-2 8 6 8t6-8Z"/>',
+ 'priz':'<rect x="17" y="17" width="66" height="66" rx="8"/><circle cx="50" cy="50" r="22"/><circle cx="42" cy="50" r="3" fill="#222"/><circle cx="58" cy="50" r="3" fill="#222"/>',
+ 'klima':'<rect x="9" y="20" width="82" height="30" rx="5"/><path d="M14 41h72M24 59l-7 14m29-14-7 14m29-14-7 14m22-14-7 14"/>',
+ 'kıyma':'<path d="M12 25h76v52H12Z M18 33q8-10 15 0t15 0t15 0t15 0M18 43q8-10 15 0t15 0t15 0t15 0M18 53q8-10 15 0t15 0t15 0t15 0M18 63q8-10 15 0t15 0t15 0t15 0"/>',
+ 'kuşbaşı':'<path d="M12 22l20-10 20 10v22L32 54 12 44Z M12 22l20 10 20-10M32 32v22M49 53l20-10 20 10v22L69 85 49 75Z M49 53l20 10 20-10M69 63v22"/>',
+ 'simit':'<ellipse cx="50" cy="50" rx="38" ry="34"/><ellipse cx="50" cy="50" rx="17" ry="14"/><path d="M22 31l5 3m10-10 4 6m18-6 3 6m13 2-4 6m8 12-7 2m-3 13-6-4m-17 12 2-7m-22 1 4-5m-10-11 6-2"/>',
+ 'lavaş':'<path d="M13 38q5-20 41-20t34 24q-5 33-38 37T13 38Z M22 45l12-8m8 18 11-10m4 21 11-9m-10-20 12-4"/>',
+ 'pide':'<path d="M12 50Q50 10 88 50 50 90 12 50Z M25 50q25-22 50 0-25 22-50 0Z M39 47h1m20 6h1m-11-9h1m0 15h1"/>',
+ 'poğaça':'<path d="M13 64q5-40 37-40t37 40q-37 21-74 0Z M35 34q-3 13 3 21m12-23q-3 13 3 21m12-18q-3 13 3 19"/>',
+ 'fırça':'<path d="M16 70L63 23l13 13-47 47Z M63 23l12-11 13 13-12 11M16 70l13 13-19 7Z"/>',
+ 'pencere kenarı':'<rect x="10" y="10" width="36" height="57" rx="5"/><path d="M28 10v57M10 38h36M56 36h24v28h12v22H56Z"/>',
+ 'silecek':'<path d="M13 25h74l-7 50H20Z M50 75L31 41m-7-4 37 19M50 75l25-42"/>',
+ 'direksiyon':'<circle cx="50" cy="50" r="39"/><circle cx="50" cy="50" r="10"/><path d="M12 45h29m18 0h29M50 60v29"/>',
+ 'fren':'<path d="M38 15h24v38H38Z M43 23h14m-14 8h14m-14 8h14M50 53v21L67 88H33Z"/>',
+ 'far':'<path d="M13 24q28-7 43 26-15 33-43 26Z M63 26l25-9m-25 22 25-4m-25 15h25m-25 11 25 4m-25 9 25 9"/>'
+});
+// Individually chosen pictograms for concrete vocabulary. Abstract grammar
+// gets a clearly marked topic cue on study cards only, never a fake picture quiz.
+const GLYPH68={
+ 'üzüm':'🍇','çilek':'🍓','karpuz':'🍉','kiraz':'🍒','bal':'🍯','tereyağı':'🧈','salatalık':'🥒','fasulye':'🫘','marul':'🥬','lahana':'🥬','ıspanak':'🥬','kabak':'🥒','patlıcan':'🍆','maydanoz':'🌿','dereotu':'🌿','nane':'🌿','biber':'🫑','mantar':'🍄','sarımsak':'🧄','yoğurt':'🥣','hamur':'🥣','baharat':'🧂','döner':'🥙','dürüm':'🌯','köfte':'🧆','tavuk':'🍗','et':'🥩','pilav':'🍚','sucuk':'🌭','kemik':'🦴','but':'🍗','dana':'🐄','kuzu':'🐑','börek':'🥐','kurabiye':'🍪','şekerleme':'🍬','maden suyu':'🫧','kahvaltı':'🍳','meyve':'🍎🍇','sebze':'🥕🥦','içecek':'🥤','ocak':'♨️','sofra':'🍽️','ayakkabı':'👞','ceket':'🧥','tişört':'👕','etek':'👗','çorap':'🧦','bot':'🥾','şapka':'🧢','atkı':'🧣','eldiven':'🧤','spor ayakkabı':'👟','terlik':'🩴','sandalet':'👡','bağcık':'🪢','elbise':'👗','anahtarlık':'🔑','kol saati':'⌚','kolonya':'🧴','ev':'🏠','oda':'🛏️','tuvalet':'🚽','havuz':'🏊','apartman':'🏢','bina':'🏬','sepet':'🧺','market':'🛒','kasap':'🥩','pazar':'🧺','tezgâh':'🛍️','kasa':'🧾','para':'💰','bozuk para':'🪙','banka kartı':'💳','ATM':'🏧','kimlik kartı':'🪪','harita':'🗺️','dolmuş':'🚐','kamyon':'🚚','araba':'🚗','motosiklet':'🏍️','durak':'🚏','havaalanı':'🛫','istasyon':'🚉','otogar':'🚌','yol':'🛣️','köprü':'🌉','trafik ışığı':'🚦','kavşak':'↔️','şehir':'🏙️','köy':'🏘️','park':'🌳','kafe':'☕','eczane':'💊','banka':'🏦','postane':'🏤','cami':'🕌','okul':'🏫','müze':'🏛️','otel':'🏨','hastane':'🏥','valiz':'🧳','kilit':'🔒','etiket':'🏷️','kutu':'📦','el bagajı':'👜','paket':'📦','mektup':'✉️','zarf':'✉️','pul':'📮','kurye':'📦🚴','imza':'✍️','belge':'📄','dosya':'📁','form':'📋','fotokopi':'🖨️','bilgisayar':'💻','ekran':'🖥️','kablo':'🔌','batarya':'🔋','kulaklık':'🎧','mikrofon':'🎙️','hoparlör':'🔊','fotoğraf':'📸','video':'🎥','mesaj':'💬','internet':'🌐','Wi-Fi':'📶','şifre':'🔐','sinyal':'📶','şarj aleti':'🔌','defter':'📓','tahta':'◻️','ödev':'📝','sınav':'📋','not':'📝','film':'🎬','müzik':'🎵','şarkı':'🎤','dans':'💃','spor':'🏃','resim':'🎨','oyun':'🎮','hediye':'🎁','parti':'🎉','tiyatro':'🎭','konser':'🎶','sinema':'🎞️','gazete':'📰','radyo':'📻','televizyon':'📺','takvim':'📆','saat':'🕐','anne':'👩','baba':'👨','çocuk':'🧒','bebek':'👶','dede':'👴','nine':'👵','aile':'👨‍👩‍👧‍👦','kadın':'👩','erkek':'👨','arkadaş':'🧑‍🤝‍🧑','öğretmen':'🧑‍🏫','öğrenci':'🧑‍🎓','doktor':'🧑‍⚕️','hemşire':'👩‍⚕️','şoför':'🧑‍✈️','fırıncı':'🧑‍🍳','tamirci':'🧑‍🔧','berber':'💈','diş':'🦷','göz':'👁️','burun':'👃','el':'✋','kol':'💪','bacak':'🦵','ayak':'🦶','parmak':'☝️','saç':'💇','gözlük':'👓','baş':'🙂','yüz':'🙂','sakal':'🧔','bıyık':'👨🏻','sabun':'🧼','deterjan':'🧴','çöp':'🗑️','çöp kutusu':'🗑️','musluk':'🚰','duş':'🚿','saç kurutma makinesi':'💨','çadır':'⛺','deniz':'🌊','plaj':'🏖️','dağ':'⛰️','nehir':'🏞️','orman':'🌲','göl':'🏞️','heykel':'🗿','tablo':'🖼️','kale':'🏰','anıt':'🏛️','ilkbahar':'🌷','yaz':'☀️','sonbahar':'🍂','kış':'❄️','sabah':'🌅','öğle':'☀️','akşam':'🌆','gece':'🌙','ilaç':'💊','reçete':'📋','tablet':'💊','şurup':'🧴','damla':'💧','kapsül':'💊','krem':'🧴','vida':'🔩','çivi':'🔩','çekiç':'🔨','tornavida':'🪛','matkap':'🛠️','testere':'🪚','ip':'🪢','bant':'🩹','boya':'🎨','alet':'🛠️','lastik':'🛞','benzinlik':'⛽','pompa':'⛽','akü':'🔋','sigara':'🚬','levha':'⚠️','mutlu':'😊','üzgün':'😢','kızgın':'😠','yorgun':'😴','hasta':'🤒','susamış':'😓💧','aç':'😋🍽️','meşgul':'💻📞','okumak':'📖','yazmak':'✍️','dinlemek':'🎧','konuşmak':'🗣️','uyumak':'😴','koşmak':'🏃','yüzmek':'🏊','oturmak':'🪑','yürümek':'🚶','içmek':'🥤','pişirmek':'🍳','kesmek':'🔪','çizmek':'✏️','süpürmek':'🧹','yıkamak':'🧽','çalışmak':'💻','fotoğraf çekmek':'📸','tartmak':'⚖️','günaydın':'🌅👋','merhaba':'👋','selam':'👋','hoşça kal':'👋','görüşürüz':'👋','evet':'✓','hayır':'×','tamam':'✓','teşekkürler':'🙏','lütfen':'🙏','pardon':'💬','ben':'🙋','sen':'🫵','biz':'👥','siz':'👥','onlar':'👥','var':'✓','yok':'×','değil':'×','bugün':'📅','dün':'◀📅','yarın':'📅▶','şimdi':'◉','önce':'◀','sonra':'▶'
+};
+const COLOR68=new Map(COLORS65.map(([tr,zh,color])=>[tr,color]));
+const NUM68=Object.fromEntries([...number65.map(([v,tr])=>[tr,v]),['sıfır',0],['on bir',11],['on iki',12],['altmış',60],['yetmiş',70],['seksen',80],['doksan',90],['yüz',100],['bin',1000],['milyon',1000000]]);
+const TOPIC68=[
+ ['👋','hello polite response guest occasion social_action wish agreement'],
+ ['👤','pronoun demonstrative possessive person kin marital appearance face identity nationality occupation'],
+ ['🔢','number quantity degree ordinal measurement time_unit calendar month weekday frequency relative_time daypart'],
+ ['🏠','furniture fixture personal room locative building floor rent housing_feature utility chores housework cleaning_supply moving_action bedding'],
+ ['🍽️','breakfast vegetable meal ingredient drink container fruit foodgroup snack utensil bread texture condiment taste restaurant meat food_quality food_prep cookware recipe consumption'],
+ ['🛒','shop retail payment price retail_action banking currency bank_place bill subscription booking delivery delivery_action delivery_role mail luggage identity_document document bureaucracy document_quality'],
+ ['🌦️','weather temperature nature season travel attraction'],
+ ['🚌','direction transit transit_place local_place travel_document trip motion vehicle vehicle_part fuel vehicle_action road fare travel_control hotel'],
+ ['📱','phone phone_action technology audio_device malfunction media'],
+ ['📚','language school school_subject language_study study_action communication'],
+ ['💼','work work_action career work_type leave appointment rest'],
+ ['🎯','hobby leisure_action goal progress life_event preference development opportunity comparison'],
+ ['🩺','body symptom medicine medical_action medical_place medical_document health'],
+ ['🛠️','repair plumbing hardware'],
+ ['💬','question connector existence assistance request opinion judgement quality condition emotion emotion_action cause problem mistake_action lost_action event readiness permission rule public_action']
+];
+const topicMap68=new Map(TOPIC68.flatMap(([icon,terms])=>terms.split(' ').map(t=>[t,icon])));
+const studyOnlyGroups68=new Set('hello polite response pronoun demonstrative possessive question existence connector quality emotion condition degree relative_time frequency identity nationality language request assistance motion work_action routine communication exchange waiting preference social_action emotion_action judgement opinion event opportunity goal progress cause problem permission rule public_action'.split(' '));
+const picturable68=new Set('furniture fixture personal room breakfast vegetable meal color clothes weather ingredient drink container fruit transit transit_place local_place travel_document luggage kin person body technology audio_device school hobby snack utensil bread condiment meat cookware road fitting shoe_part chores cleaning_supply mail delivery identity_document document calendar nature attraction face plumbing medicine hardware vehicle vehicle_part fuel bedding hotel season media daypart'.split(' '));
+const artBefore68=quizArt;
+quizArt=function(w){
+ if(!w)return null;const a=artBefore68(w);if(a)return a;
+ const t=answerNorm(w.tr);
+ if(COLOR68.has(t))return {v68:'color',value:COLOR68.get(t)};
+ if(Object.hasOwn(NUM68,t))return {v68:'number',value:NUM68[t]};
+ if(ICON65[t]&&!studyOnlyGroups68.has(w.group))return {v65:'icon',name:t};
+ const symbol=GLYPH68[t];
+ if(symbol&&picturable68.has(w.group)&&!studyOnlyGroups68.has(w.group))return {v68:'glyph',value:symbol};
+ return null;
+};
+const artSigBefore68=artSignature;
+artSignature=function(a){if(!a)return '';if(a.v68)return a.v68+':'+a.value;if(a.v65)return a.v65+':'+JSON.stringify(a);return artSigBefore68(a);};
+function studyArt68(w){
+ return quizArt(w)||{v68:'cue',value:GLYPH68[answerNorm(w.tr)]||PIC[w.tr]||topicMap68.get(w.group)||'💬'};
+}
+const renderArtBefore68=renderArt;
+renderArt=function(a){
+ if(!a?.v68)return renderArtBefore68(a);
+ if(a.v68==='number')return svg65('<text x="50" y="53" dominant-baseline="middle" text-anchor="middle" font-size="'+(String(a.value).length>4?20:String(a.value).length>2?32:53)+'" font-weight="bold" stroke="none" fill="#252525">'+Number(a.value)+'</text>');
+ if(a.v68==='color')return svg65('<rect x="13" y="13" width="74" height="74" rx="9" fill="'+esc(a.value)+'"/>');
+ return '<div class="pictogram68'+(a.v68==='cue'?' cue68':'')+'" role="img" aria-label="'+(a.v68==='cue'?'主題記憶提示，不代表單字完整意思':'物件插圖')+'"><span>'+esc(a.value)+'</span>'+(a.v68==='cue'?'<small>主題／記憶提示</small>':'')+'</div>';
+};
+const studyCSS68=document.createElement('style');
+studyCSS68.textContent='.pictogram68{display:flex;flex-direction:column;align-items:center;justify-content:center;min-height:76px;width:100%;color:#242424;background:#fff8ea;border-radius:10px;padding:5px;box-sizing:border-box}.pictogram68 span{font-family:"Noto Color Emoji","Segoe UI Emoji",sans-serif;font-size:clamp(28px,10vw,56px);line-height:1.12;filter:grayscale(1)}.pictogram68 small{font-size:10px;color:#715e50;margin-top:6px;text-align:center}.dict-icon68{width:50px;min-width:50px;flex:none}.dict-icon68 .pictogram68{min-height:44px}.dict-icon68 .pictogram68 span{font-size:23px}.dict-icon68 .pictogram68 small{display:none}.dict-icon68 svg{width:48px;height:48px;background:#fff8ea;border-radius:7px}.dict-icon68 .atlas{width:48px!important;height:48px!important}.dict-entry{gap:9px}.dict-entry>div:nth-child(2){flex:1}';
+document.head.appendChild(studyCSS68);
+const renderCardsBefore68=renderCards;
+renderCards=function(l,s){const real=quizArt;try{quizArt=studyArt68Bound;return renderCardsBefore68(l,s);}finally{quizArt=real;}};
+// Avoid recursion while making the study-only cues visible.
+function studyArt68Bound(w){return quizArtForStudy68(w)||{v68:'cue',value:GLYPH68[answerNorm(w.tr)]||PIC[w.tr]||topicMap68.get(w.group)||'💬'};}
+const quizArtForStudy68=quizArt;
+renderDictResults=function(){
+ let pool=dictFilter==='all'?[...allWords.values()]:dictFilter==='wrong'?errorList().filter(w=>!w.example):pastWords();
+ const q=search.trim().toLocaleLowerCase('tr');pool=pool.filter(w=>w.tr.toLocaleLowerCase('tr').includes(q)||w.zh.includes(q));const shown=pool.slice(0,150),ids=new Map([...allWords.keys()].map((k,i)=>[k,i]));
+ $('dictresults').innerHTML='<p class="quiet small">找到 '+pool.length+' 個詞'+(pool.length>150?'，先顯示前 150 個。':'')+' · 抽象詞使用主題／記憶提示</p><div class="dict-list">'+shown.map(w=>'<div class="dict-entry"><div class="dict-icon68">'+renderArt(studyArt68(w))+'</div><div><b lang="tr">'+esc(w.tr)+'</b><small>'+esc(w.zh)+' · Lv.'+w.level+(S.vocab[w.id]?.streak>=3?' · ✓':'')+'</small></div>'+(ids.has(w.id)?'<button onclick="speak(Array.from(allWords.values())['+ids.get(w.id)+'].tr)">🔊</button>':'')+'</div>').join('')+'</div>'+(shown.length?'':'<div class="empty">尚無符合的單字。</div>');
+};
+
+// New same-category image and audio families. Selection is based on the actual
+// studied word IDs; no future vocabulary is silently introduced.
+const bankBefore68=bank65;
+bank65=function(l,includeCurrent=false,full=false){
+ const base=bankBefore68(l,includeCurrent,full),words=full?[...allWords.values()]:unique([...pastWords(l.id+1),...(includeCurrent?wordsOf(l):[])],w=>w.id);
+ const groups=new Map(),byTerm=new Map();for(const w of words){if(!byTerm.has(answerNorm(w.tr)))byTerm.set(answerNorm(w.tr),w);const arr=groups.get(w.group)||[];arr.push(w);groups.set(w.group,arr);}
+ for(const [family,raw] of groups){
+  const terms=unique(raw,w=>answerNorm(w.tr)),images=[];
+  for(const w of terms){const art=quizArt(w);if(!art||images.some(x=>artSignature(x.art)===artSignature(art)||equivalent(x.word,w)))continue;images.push({tr:w.tr,zh:w.zh,art,level:w.level,word:w});}
+  if(images.length>=4)base.groups.push({family:'分類圖像68:'+family,label:'同類圖像辨識',rows:images});
+  const valid=[];for(const w of terms)if(!valid.some(v=>equivalent(v,w)))valid.push(w);
+  if(valid.length>=4)for(let i=0;i<valid.length;i++){
+   const a=valid[i],other=[1,2,3].map(k=>valid[(i+k)%valid.length]),opts=[a.zh,...other.map(w=>w.zh)];
+   if(new Set(opts).size===4)base.listens.push({family:'分類聽辨68:'+family,tr:a.tr,zh:a.zh,prompt:'聽到同類詞中的哪一個？',answer:a.zh,opts,level:a.level});
+  }
+ }
+ const get=t=>byTerm.get(answerNorm(t)),has=(...t)=>t.every(x=>get(x)),lev=(...t)=>Math.max(1,...t.map(x=>get(x)?.level||1)),cap=cap65;
+ const list=t=>t.map(get).filter(Boolean);
+ const addListen=(family,tr,zh,prompt,answer,opts,level)=>{if(new Set(opts).size===4&&opts.includes(answer))base.listens.push({family,tr,zh,prompt,answer,opts,level});};
+ const opts=(rows,i,fmt=x=>x.zh)=>[fmt(rows[i]),...[1,2,3].map(k=>fmt(rows[(i+k)%rows.length]))];
+ // Contrast complete everyday utterances; each prompt has one unambiguous answer.
+ const meals=list(['çorba','balık','köfte','tavuk','makarna','salata','pilav','döner','dürüm']);
+ const drinks=list(['çay','kahve','su','süt','ayran','maden suyu']);
+ if(has('istiyorum','bir','ama')&&meals.length>=4&&drinks.length>=4)for(let i=0;i<meals.length;i++)for(let j=0;j<drinks.length;j++){
+  const a=meals[i],b=drinks[j],tr='Bir '+a.tr+' istiyorum. Bir '+b.tr+' da istiyorum.',zh='我想要一份'+a.zh+'。我也想要一份'+b.zh+'。',level=lev(a.tr,b.tr,'istiyorum','bir','da');
+  if(!has('da'))continue;
+  addListen('餐點與飲料68',tr,zh,'客人想吃什麼？',a.zh,opts(meals,i),level);
+  addListen('餐點與飲料68',tr,zh,'客人想喝什麼？',b.zh,opts(drinks,j),level);
+ }
+ const groceries=list(['elma','armut','muz','portakal','üzüm','çilek','domates','patates','soğan','havuç','salatalık','peynir','yumurta']);
+ const quantities=number65.filter(x=>x[0]<=10&&has(x[1]));
+ if(has('kilo','istiyorum','ve')&&groceries.length>=4&&quantities.length>=4)for(let i=0;i<groceries.length;i++)for(let j=0;j<quantities.length;j++){
+  const a=groceries[i],n=quantities[j],b=groceries[(i+1)%groceries.length],m=quantities[(j+2)%quantities.length],tr=cap(n[1])+' kilo '+a.tr+' ve '+m[1]+' kilo '+b.tr+' istiyorum.',zh='我要'+n[2]+'公斤'+a.zh+'和'+m[2]+'公斤'+b.zh+'。',level=lev(n[1],m[1],a.tr,b.tr,'kilo','istiyorum','ve');
+  addListen('市場公斤68',tr,zh,a.zh+'要幾公斤？',n[2]+'公斤',opts(quantities,j,x=>x[2]+'公斤'),level);
+  addListen('市場公斤68',tr,zh,'第二樣商品是什麼？',b.zh,opts(groceries,(i+1)%groceries.length),level);
+ }
+ const clothes=list(['gömlek','pantolon','kazak','mont','elbise','ceket','tişört','etek','ayakkabı','bot','şapka','atkı','eldiven']);
+ if(has('var','yok')&&clothes.length>=4)for(let i=0;i<clothes.length;i++)for(let j=0;j<clothes.length;j++){
+  if(i===j)continue;const a=clothes[i],b=clothes[j],tr=cap(a.tr)+' var. '+cap(b.tr)+' yok.',zh='有'+a.zh+'。沒有'+b.zh+'。',level=lev(a.tr,b.tr,'var','yok');
+  addListen('服裝存貨68',tr,zh,'店裡有哪一件？',a.zh,opts(clothes,i),level);
+  addListen('服裝存貨68',tr,zh,'店裡缺少哪一件？',b.zh,opts(clothes,j),level);
+ }
+ // Bus announcements combine destination, departure time and earlier numbers.
+ const destinations=[['merkez','merkeze'],['okul','okula'],['hastane','hastaneye'],['otogar','otogara'],['havaalanı','havaalanına'],['market','markete'],['park','parka'],['müze','müzeye']].filter(x=>has(x[0]));
+ const hours=number65.filter(x=>x[0]<=10&&has(x[1])),atHour={bir:'birde',iki:'ikide',üç:'üçte',dört:'dörtte',beş:'beşte',altı:'altıda',yedi:'yedide',sekiz:'sekizde',dokuz:'dokuzda',on:'onda'};
+ if(has('otobüs','gitmek','kalkmak','saat')&&destinations.length>=4&&hours.length>=4)for(let i=0;i<destinations.length;i++)for(let j=0;j<hours.length;j++){
+  const [place,to]=destinations[i],a=get(place),n=hours[j],tr='Bu otobüs '+to+' gidiyor. Saat '+atHour[n[1]]+' kalkıyor.',zh='這輛公車前往'+a.zh+'。'+n[2]+'點出發。',level=Math.max(19,lev(place,n[1],'otobüs','gitmek','kalkmak','saat'));
+  if(!full&&l.id<level)continue;
+  addListen('巴士目的地與班次68',tr,zh,'公車前往哪裡？',a.zh,opts(destinations,i,x=>get(x[0]).zh),level);
+  addListen('巴士目的地與班次68',tr,zh,'公車幾點出發？',n[2]+'點',opts(hours,j,x=>x[2]+'點'),level);
+ }
+ // A2: three time references and two contrasting grocery facts. All forms
+ // are curriculum-gated, and the longer passage requires distinguishing
+ // what happened yesterday from what will happen tomorrow.
+ if(has('dün','bugün','yarın','market','ev','aldım','alacağım','var','yok')&&groceries.length>=4)for(let i=0;i<groceries.length;i++)for(let j=0;j<groceries.length;j++){
+  if(i===j)continue;const a=groceries[i],b=groceries[j],tr='Dün marketten '+a.tr+' aldım. Bugün evde '+a.tr+' var ama '+b.tr+' yok. Yarın markete gidip '+b.tr+' alacağım.',zh='昨天我在超市買了'+a.zh+'。今天家裡有'+a.zh+'，但沒有'+b.zh+'。明天我會去超市買'+b.zh+'。',level=Math.max(101,lev(a.tr,b.tr,'dün','bugün','yarın','market','ev','aldım','alacağım','var','yok'));
+  if(!full&&l.id<level)continue;
+  addListen('三天購物計畫68',tr,zh,'昨天買了什麼？',a.zh,opts(groceries,i),level);
+  addListen('三天購物計畫68',tr,zh,'明天打算買什麼？',b.zh,opts(groceries,j),level);
+ }
+ // Remove ambiguous/duplicate pictures in all older generated groups too.
+ base.groups=base.groups.map(g=>({...g,rows:unique(g.rows,r=>artSignature(r.art))})).filter(g=>g.rows.length>=4&&new Set(g.rows.map(r=>answerNorm(r.tr))).size===g.rows.length);
+ return base;
+};
+// Generate comprehension and productive question variants from the actual
+// new multi-sentence scenarios. Keep stable IDs for the mistake bank.
+function extended68(l,exclude=[],full=false){
+ const base=bank65(l,true,full),history=new Map(historyKeys().map((v,i)=>[v,i])),skip=new Set(exclude.map(qSignature)),rows=unique(base.listens.filter(x=>x.tr.includes(' ')&&x.prompt!=='聽到同類詞中的哪一個？'),x=>x.family+'|'+x.tr+'|'+x.prompt);
+ const results=[];
+ for(const x of rows){
+  if(!x.opts.includes(x.answer)||new Set(x.opts).size!==4)continue;
+  const id='read68:'+x.family+':'+x.tr+':'+x.prompt,reading={prompt:x.prompt,answer:x.answer,options:x.opts};
+  const w={id,tr:x.tr,zh:x.zh,level:x.level,example:true,reading};
+  results.push({w,mode:'reading',reading,opts:shuffle(x.opts),answer:x.answer,old:x.level<l.id});
+ }
+ const recent=unique(rows.filter(x=>/68$/.test(x.family)),x=>x.tr);
+ // Store lightweight descriptors; construct distractors only for chosen tile
+ // questions, not for hundreds of unused candidates on a mobile phone.
+ for(const x of recent){const w={id:'phrase68:'+x.family+':'+x.tr,tr:x.tr,zh:x.zh,level:x.level,example:true,frame:x.level};for(const mode of ['type','tiles'])results.push({w,mode,opts:[],answer:w.tr,old:w.level<l.id,lazy68:mode==='tiles'});}
+ // A separate contextual vocabulary/grammar cloze bank from vetted examples
+ // and the new scenarios. Chinese context disambiguates plausible choices.
+ const known=full?[...allWords.values()]:unique([...pastWords(l.id+1),...wordsOf(l)],w=>w.id),termMap=new Map(),groups=new Map();
+ for(const w of known){if(!termMap.has(answerNorm(w.tr)))termMap.set(answerNorm(w.tr),w);const g=groups.get(w.group)||[];g.push(w);groups.set(w.group,g);}
+ const examples=full?DATA.flatMap(examplesOf):unique([...examplesOf(l),...[...allExamples.values()].filter(e=>e.level<l.id&&S.sent[e.id]?.seen)],w=>w.id);
+ const source=unique([...examples,...recent.map(x=>({tr:x.tr,zh:x.zh,level:x.level,example:true}))],x=>answerNorm(x.tr));
+ for(const e of source)for(const m of e.tr.matchAll(/[\p{L}\p{M}]+/gu)){
+  const w=termMap.get(answerNorm(m[0]));if(!w||w.level>e.level||w.tr==='bir'&&!/一/u.test(e.zh))continue;
+  const g=unique((groups.get(w.group)||[]).filter(v=>v.level<=e.level&&!equivalent(v,w)&&!v.tr.includes(' ')&&answerNorm(v.tr)!==answerNorm(w.tr)),v=>answerNorm(v.tr));
+  const distract=[];for(const v of g){if(!distract.some(x=>equivalent(x,v)))distract.push(v);if(distract.length===3)break;}
+  if(distract.length!==3)continue;
+  // Avoid replacing generic particles by semantically indistinguishable
+  // particles. These are concrete vocabulary contrasts inside real sentences.
+  if(!picturable68.has(w.group)&&!['number','quantity','emotion','condition','relative_time','direction','price','taste','temperature','occupation','weekday','month','ordinal'].includes(w.group))continue;
+  const upper=m[0][0]!==m[0][0].toLocaleLowerCase('tr'),format=x=>upper?cap65(x):x;
+  const answer=m[0],options=[answer,...distract.map(v=>format(v.tr))],blank=e.tr.slice(0,m.index)+'____'+e.tr.slice(m.index+m[0].length);
+  if(new Set(options.map(answerNorm)).size!==4)continue;
+  const reading={kind:'cloze',prompt:'依中文情境填入最合適的詞：'+e.zh,answer,options,blank,explain:'選擇符合中文情境的同類詞，再讀一次完整句子。',gate:e.level};
+  const id='cloze68:'+answerNorm(e.tr)+':'+m.index;
+  results.push({w:{...e,id,example:true,reading},mode:'reading',reading,opts:shuffle(options),answer,old:e.level<l.id});
+ }
+ return shuffle(unique(results,qSignature)).filter(q=>!skip.has(qSignature(q))).sort((a,b)=>(history.get(qSignature(a))??-1)-(history.get(qSignature(b))??-1)||Math.abs(l.id-a.w.level)-Math.abs(l.id-b.w.level));
+}
+function selectExtended68(l,base,n=3){
+ const all=extended68(l,base),used=new Set(base.map(q=>answerNorm(q.w.tr))),out=[];
+ for(const mode of ['comprehension','tiles','type','cloze','comprehension']){
+  if(out.length>=n)break;const q=all.find(q=>(mode==='cloze'?q.mode==='reading'&&q.reading.kind==='cloze':mode==='comprehension'?q.mode==='reading'&&!q.reading.kind:q.mode===mode)&&!used.has(answerNorm(q.w.tr)));
+  if(q){out.push(q.lazy68?makeQ(q.w,'tiles',unique([...pastWords(l.id),...wordsOf(l)],w=>w.id),{old:q.old,transfer:true}):q);used.add(answerNorm(q.w.tr));}
+ }
+ return out;
+}
+const workbookBefore68=buildWorkbook;
+buildWorkbook=function(l){const qs=workbookBefore68(l);return shuffle(unique([...qs,...selectExtended68(l,qs,l.id<15?2:4)],qSignature));};
+const cumulativeBefore68=cumulativeQs6;
+cumulativeQs6=function(after){const qs=cumulativeBefore68(after),l=DATA.filter(x=>x.id<=after&&S.done[x.id]).at(-1);return l?shuffle(unique([...qs,...selectExtended68(l,qs,4)],qSignature)):qs;};
+const lessonBefore68=newSession;
+newSession=function(id,force=false){const prior=S.session;lessonBefore68(id,force);const s=S.session;if(s&&s!==prior&&s.kind==='checkpoint'&&!s.finalComprehensive6&&!s.expanded68){const l=DATA.filter(x=>x.id<id&&S.done[x.id]).at(-1);if(l){s.qs=shuffle(unique([...s.qs,...selectExtended68(l,s.qs,4)],qSignature));s.initial=s.qs.length;s.expanded68=true;save();render();}}};
+// The existing randomized and error-review flows already use bank65 and
+// readingFromWrong. New reading/type/tiles get sampled in normal review too.
+const reviewBefore68=review;
+review=function(mode,force=false){const before=S.session;reviewBefore68(mode,force);const s=S.session;if(s&&s!==before&&s.kind==='review'&&!s.heartRecovery62&&!s.challenge64&&!s.cumulative6&&mode==='random'&&s.pos===0&&!s.feedback&&!s.expanded68){const l=DATA.filter(x=>x.id<=S.unlocked&&S.done[x.id]).at(-1);if(l){s.qs=shuffle(unique([...s.qs,...selectExtended68(l,s.qs,4)],qSignature));s.initial=s.qs.length;s.expanded68=true;save();render();}}};
+const homeBefore68=renderHome;
+let extendedStatsCache68=null;
+function extendedStats68(){if(!extendedStatsCache68){const qs=extended68(DATA.at(-1),[],true);extendedStatsCache68={total:qs.length,cloze:qs.filter(q=>q.reading?.kind==='cloze').length,reading:qs.filter(q=>q.mode==='reading'&&!q.reading.kind).length,typed:qs.filter(q=>q.mode==='type').length,tiles:qs.filter(q=>q.mode==='tiles').length};}return extendedStatsCache68;}
+renderHome=function(){const x=extendedStats68();return homeBefore68().replace(/V6\.7/g,'V6.8').replace('多感官實戰題庫','多感官實戰題庫 · V6.8').replace('道新增變體','道圖像／聽力變體')+'<div class="memory-banner6"><b>📚 '+x.total.toLocaleString()+' 道情境變體</b><span>閱讀 '+x.reading+' · 填空 '+x.cloze+' · 打字 '+x.typed+' · 字塊 '+x.tiles+'</span></div><div class="memory-banner6"><b>✓ 自然答案判分</b><span>翻譯題允許符合人稱的可省略主詞與部分自然說法；聽寫及拼字仍須準確。單字卡均有圖像或記憶提示。</span></div>';};
 
 document.addEventListener('keydown',e=>{if(view!=='session'||!S.session||S.session.feedback||e.target.tagName==='INPUT')return;const q=S.session.qs[S.session.pos];if(!q||!['quiz','sentences'].includes(S.session.phase)||q.mode==='tiles'||q.mode==='type')return;if(['1','2','3','4'].includes(e.key)&&q.opts[Number(e.key)-1])answerIndex(Number(e.key)-1);});
 try{speechSynthesis.onvoiceschanged=()=>{if(view==='settings')render();};speechSynthesis.getVoices();}catch{}document.addEventListener('pointerdown',()=>{if(S.settings.music&&$('bgm').paused&&$('bgm').getAttribute('src').startsWith('data:')){musicVolume(false);$('bgm').play().catch(()=>{});}},{once:true});render();
